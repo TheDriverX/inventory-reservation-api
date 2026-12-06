@@ -1,5 +1,7 @@
 # Inventory Reservation API
 
+[![Verify](https://github.com/TheDriverX/inventory-reservation-api/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/TheDriverX/inventory-reservation-api/actions/workflows/verify.yml)
+
 A synthetic portfolio project for practising entry-level Java backend interviews. Each reservation holds one product and a positive integer quantity. Products, reservations and stock changes live in one Spring application and one PostgreSQL database.
 
 ## Stack
@@ -38,7 +40,7 @@ stateDiagram-v2
   PENDING --> EXPIRED
 ```
 
-Reserve subtracts available stock. Confirm leaves it unchanged. Cancel releases it once. Repeating the same terminal action returns 200 with the current reservation. Switching terminal states returns 409. A pending reservation expires at its deadline and releases stock once. See expiry semantics below.
+Reserve subtracts available stock. Confirm leaves it unchanged. Cancel releases it once. Repeating the same terminal action returns 200 with the current reservation. Switching terminal states returns 409. At or after its deadline, a pending reservation is expired by confirm/cancel or a sweep, releasing stock once. See expiry semantics below.
 
 ## HTTP contract
 
@@ -124,7 +126,7 @@ The test phase supports unit tests. This project's correctness tests are HTTP in
 
 The suite covers validation, missing resources, deduction, insufficient-stock rollback, sequential replay, conflicting payloads, identical-key concurrency, cross-product uniqueness races, lifecycle replay, cancellation concurrency, confirm/cancel races and controlled rollback after a flushed stock change. The overselling test coordinates 50 workers outside database transactions, expects exactly ten 201 responses and forty INSUFFICIENT_STOCK 409 responses, then checks PostgreSQL stock and reservation counts. Worker futures and coordination waits are bounded. A 12-connection pool queues work without holding connections at the start barrier.
 
-Local verification on macOS arm64, Oracle Java 21.0.7 and Docker Desktop 27.4.0 passed **27 PostgreSQL integration tests**, with zero failures, errors or skips. This includes V1 upgrade coverage, direct constraints, bounded pagination, request-ID/error-log correlation and multi-batch expiry recovery. Docker and hosted CI evidence is recorded in HANDOFF.md.
+Local verification on macOS arm64, Oracle Java 21.0.7 and Docker Desktop 27.4.0 passed **27 PostgreSQL integration tests**, with zero failures, errors or skips. This includes V1 upgrade coverage, direct constraints, bounded pagination, request-ID/error-log correlation and multi-batch expiry recovery. Docker startup and the smoke check passed locally twice. Hosted GitHub Actions also passed all 27 tests, the image build/start and smoke verification. [Passing hosted run](https://github.com/TheDriverX/inventory-reservation-api/actions/runs/47643123915). Full commands are recorded in HANDOFF.md.
 
 ## Limitations
 

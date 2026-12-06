@@ -68,4 +68,17 @@ does not delete existing data.
 
 ## Publication evidence
 
-Local project containers are stopped after verification. The synthetic database volume is retained. Hosted verification is pending publication.
+Local project containers are stopped after verification. The synthetic database volume is retained. Public repository https://github.com/TheDriverX/inventory-reservation-api
+First hosted run passed on the published implementation.
+https://github.com/TheDriverX/inventory-reservation-api/actions/runs/47643123915
+
+Hosted logs report 27 tests, zero failures/errors/skips, followed by successful Compose
+build/start and the expanded smoke check. Updated deprecated checkout/setup-java v4
+actions to v5 for the final workflow. README includes a branch CI badge.
+The final documentation/workflow commit triggers another full hosted verification.
+Use the badge or Actions page for its latest result.
+
+Publication commands used gh repo create with --public --source=. --remote=origin --push,
+followed by gh run list, gh run view and gh run watch --exit-status.
+No force push or application deployment was performed. Project/history token-pattern
+scanning found no matches. The original baseline commit and AI attribution are retained.
