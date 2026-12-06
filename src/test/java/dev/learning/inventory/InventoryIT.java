@@ -1,6 +1,7 @@
 package dev.learning.inventory;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.Mockito.*;
 
 import java.time.*;
@@ -261,18 +262,24 @@ class InventoryIT {
   void overselling() throws Exception {
     UUID p = product(10);
     var results = concurrent(50, i -> rawReserve(p, 1, "buyer-" + i));
-    assertThat(results.stream().filter(r -> r.getStatusCode().value() == 201).count())
-        .isEqualTo(10);
-    assertThat(
-            results.stream()
-                .filter(
-                    r ->
-                        r.getStatusCode().value() == 409
-                            && r.getBody().contains("INSUFFICIENT_STOCK"))
-                .count())
-        .isEqualTo(40);
-    assertThat(stock(p)).isZero();
-    assertThat(count()).isEqualTo(10);
+    long successful = results.stream().filter(r -> r.getStatusCode().value() == 201).count();
+    long insufficient =
+        results.stream()
+            .filter(
+                r -> r.getStatusCode().value() == 409 && r.getBody().contains("INSUFFICIENT_STOCK"))
+            .count();
+    long remaining = stock(p);
+    long persisted = count();
+    long reserved =
+        jdbc.queryForObject("SELECT coalesce(sum(quantity),0) FROM reservations", Long.class);
+    assertSoftly(
+        check -> {
+          check.assertThat(successful).as("created HTTP responses").isEqualTo(10);
+          check.assertThat(insufficient).as("insufficient-stock HTTP responses").isEqualTo(40);
+          check.assertThat(remaining).as("persisted available stock").isZero();
+          check.assertThat(persisted).as("persisted reservations").isEqualTo(10);
+          check.assertThat(remaining + reserved).as("available plus reserved units").isEqualTo(10);
+        });
   }
 
   @Test
@@ -291,10 +298,15 @@ class InventoryIT {
   void concurrentKeyWithDifferentProducts() throws Exception {
     UUID a = product(10), b = product(10);
     var results = concurrent(2, i -> rawReserve(i == 0 ? a : b, 2, "cross-product"));
-    assertThat(results.stream().map(r -> r.getStatusCode().value()).toList())
-        .containsExactlyInAnyOrder(201, 409);
-    assertThat(stock(a) + stock(b)).isEqualTo(18);
-    assertThat(count()).isEqualTo(1);
+    assertSoftly(
+        check -> {
+          check
+              .assertThat(results.stream().map(r -> r.getStatusCode().value()).toList())
+              .as("one creation and one conflicting-key response")
+              .containsExactlyInAnyOrder(201, 409);
+          check.assertThat(stock(a) + stock(b)).as("combined available stock").isEqualTo(18);
+          check.assertThat(count()).as("persisted reservations for one key").isEqualTo(1);
+        });
   }
 
   @Test
