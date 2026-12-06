@@ -2,7 +2,7 @@
 
 [![Verify](https://github.com/TheDriverX/inventory-reservation-api/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/TheDriverX/inventory-reservation-api/actions/workflows/verify.yml)
 
-A synthetic portfolio project for practising entry-level Java backend interviews. Each reservation holds one product and a positive integer quantity. Products, reservations and stock changes live in one Spring application and one PostgreSQL database.
+A synthetic portfolio project. Each reservation holds one product and a positive integer quantity. Products, reservations and stock changes live in one Spring application and one PostgreSQL database.
 
 ## What this demonstrates
 
