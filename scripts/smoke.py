@@ -20,6 +20,7 @@ def request(method, path, body=None, key=None, expected=200):
     except urllib.error.HTTPError as error:
         response = error
     with response:
+        uuid.UUID(response.headers["X-Request-ID"])
         value = json.load(response)
         assert response.code == expected, (path, response.code, value)
         return value
@@ -39,7 +40,12 @@ def main():
     assert request("GET", "/api/v1/products/" + product["id"])["availableStock"] == 10
     events = request("GET", path + "/events")
     assert [event["type"] for event in events] == ["RESERVED", "CANCELLED"], events
-    print("PASS: health, create, retry, cancel replay, conflict, restored stock, transactional history")
+    page = request("GET", "/api/v1/products?page=0&size=2")
+    assert page["size"] == 2 and len(page["items"]) <= 2
+    assert request("GET", "/api/v1/products?size=101", expected=400)["code"] == "INVALID_REQUEST"
+    metric = request("GET", "/actuator/metrics/inventory.reservation.requests")
+    assert metric["name"] == "inventory.reservation.requests"
+    print("PASS: health, create, retry, cancel replay, conflict, restored stock, transactional history, pagination, request IDs, metrics")
 
 
 if __name__ == "__main__":

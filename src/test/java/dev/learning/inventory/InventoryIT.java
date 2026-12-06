@@ -26,6 +26,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 @Testcontainers
+@org.junit.jupiter.api.extension.ExtendWith(
+    org.springframework.boot.test.system.OutputCaptureExtension.class)
 @Import(InventoryIT.TestTime.class)
 @SpringBootTest(
     properties = "inventory.expiry.enabled=false",
@@ -484,5 +486,161 @@ class InventoryIT {
     assertThat(stock(p)).isEqualTo(10);
     assertThat(count()).isZero();
     assertThat(reserve(p, 2, "lock-retry").getStatusCode().value()).isEqualTo(201);
+  }
+
+  @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
+
+  @Test
+  void paginationIsBoundedAndDeterministic() {
+    List<UUID> ids = new ArrayList<>();
+    for (int i = 0; i < 5; i++) ids.add(product(10));
+    // All creation timestamps tie under the fixed clock, exercising the UUID tie-breaker.
+    List<UUID> expected =
+        jdbc.queryForList("SELECT id FROM products ORDER BY created_at,id", UUID.class);
+    List<UUID> actual = new ArrayList<>();
+    for (int page = 0; page < 3; page++) {
+      var result =
+          http.getForEntity(
+              "/api/v1/products?page=" + page + "&size=2", InventoryService.ProductPage.class);
+      assertThat(result.getStatusCode().value()).isEqualTo(200);
+      actual.addAll(result.getBody().items().stream().map(Api.ProductView::id).toList());
+      assertThat(result.getBody().hasNext()).isEqualTo(page < 2);
+    }
+    assertThat(actual).containsExactlyElementsOf(expected);
+    assertThat(
+            http.getForEntity("/api/v1/products?page=3&size=2", InventoryService.ProductPage.class)
+                .getBody()
+                .items())
+        .isEmpty();
+    for (String query : List.of("page=-1", "page=10001", "size=0", "size=101", "page=nope")) {
+      assertThat(
+              http.getForEntity("/api/v1/products?" + query, String.class).getStatusCode().value())
+          .isEqualTo(400);
+    }
+  }
+
+  @Test
+  void requestIdsAndOutcomeMetricsCoverErrorsAndSuccess(
+      org.springframework.boot.test.system.CapturedOutput output) {
+    UUID p = product(10);
+    double before =
+        metrics
+            .counter("inventory.reservation.requests", "operation", "reserve", "status", "201")
+            .count();
+    HttpHeaders headers = new HttpHeaders();
+    headers.set("X-Request-ID", "untrusted-client-value");
+    var response =
+        http.exchange(
+            "/api/v1/products/" + p, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    String id = response.getHeaders().getFirst("X-Request-ID");
+    assertThat(UUID.fromString(id)).isNotNull();
+    assertThat(id).isNotEqualTo("untrusted-client-value");
+    var created = reserve(p, 1, "metric");
+    assertThat(created.getHeaders().getFirst("X-Request-ID")).isNotEqualTo(id);
+    assertThat(
+            http.getForEntity("/actuator/metrics/inventory.reservation.requests", String.class)
+                .getBody())
+        .contains("operation", "status");
+    org.awaitility.Awaitility.await()
+        .atMost(Duration.ofSeconds(2))
+        .untilAsserted(
+            () ->
+                assertThat(
+                        metrics
+                            .counter(
+                                "inventory.reservation.requests",
+                                "operation",
+                                "reserve",
+                                "status",
+                                "201")
+                            .count())
+                    .isEqualTo(before + 1));
+    doThrow(new IllegalStateException("synthetic failure")).when(service).afterStockDeduction();
+    var failed = rawReserve(p, 1, "metric-fail");
+    assertThat(failed.getStatusCode().value()).isEqualTo(500);
+    assertThat(UUID.fromString(failed.getHeaders().getFirst("X-Request-ID"))).isNotNull();
+    assertThat(failed.getBody()).doesNotContain("synthetic failure", "SQLException");
+    assertThat(output.getOut())
+        .contains("requestId=" + failed.getHeaders().getFirst("X-Request-ID"));
+  }
+
+  @Test
+  void boundedBatchesContinueAfterPartialFailure() {
+    UUID p = product(10);
+    List<UUID> ids = new ArrayList<>();
+    for (int i = 0; i < 5; i++) ids.add(reserve(p, 1, "batch-" + i).getBody().id());
+    clock.advance(Duration.ofMinutes(15));
+    ReservationExpiry worker = new ReservationExpiry(service, metrics, true, 2);
+    UUID failed = service.dueReservations(1).getFirst();
+    doThrow(new IllegalStateException("synthetic item failure"))
+        .when(service)
+        .event(failed, "EXPIRED");
+    assertThat(worker.sweep()).isEqualTo(1);
+    assertThat(status(failed)).isEqualTo("PENDING");
+    assertThat(stock(p)).isEqualTo(6);
+    reset(service);
+    assertThat(worker.sweep()).isEqualTo(2);
+    assertThat(worker.sweep()).isEqualTo(2);
+    assertThat(worker.sweep()).isZero();
+    assertThat(stock(p)).isEqualTo(10);
+    for (UUID id : ids) assertThat(eventCount(id, "EXPIRED")).isEqualTo(1);
+  }
+
+  @Test
+  void overlappingSweepsConserveStockAndEvents() throws Exception {
+    UUID p = product(10);
+    for (int i = 0; i < 4; i++) reserve(p, 1, "overlap-" + i);
+    clock.advance(Duration.ofMinutes(15));
+    assertThat(concurrent(2, i -> expiry.sweep()).stream().mapToInt(Integer::intValue).sum())
+        .isEqualTo(4);
+    assertThat(stock(p)).isEqualTo(10);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM reservation_events WHERE event_type='EXPIRED'", Long.class))
+        .isEqualTo(4);
+  }
+
+  @Test
+  void databaseConstraintsRejectInvalidWrites() {
+    UUID p = product(10), id = reserve(p, 1, "constraints").getBody().id();
+    for (String sql :
+        List.of(
+            "UPDATE products SET available_stock=-1",
+            "UPDATE reservations SET quantity=0",
+            "UPDATE reservations SET status='INVALID'",
+            "UPDATE reservations SET expires_at=NULL",
+            "UPDATE reservations SET product_id='" + UUID.randomUUID() + "'",
+            "INSERT INTO reservation_events(reservation_id,event_type,occurred_at) VALUES ('"
+                + id
+                + "','RESERVED',now())",
+            "INSERT INTO reservation_events(reservation_id,event_type,occurred_at) VALUES ('"
+                + id
+                + "','INVALID',now())",
+            "INSERT INTO reservations SELECT '"
+                + UUID.randomUUID()
+                + "',product_id,quantity,status,idempotency_key,created_at,updated_at,expires_at"
+                + " FROM reservations")) {
+      assertThatThrownBy(() -> jdbc.execute(sql))
+          .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+    assertThat(stock(p)).isEqualTo(9);
+    assertThat(count()).isEqualTo(1);
+  }
+
+  @Test
+  void overdueReadsAndRetriesObservePersistedState() {
+    UUID p = product(10), id = reserve(p, 3, "observational").getBody().id();
+    clock.advance(Duration.ofMinutes(15));
+    assertThat(
+            http.getForEntity("/api/v1/reservations/" + id, Api.ReservationView.class)
+                .getBody()
+                .status())
+        .isEqualTo(Reservation.Status.PENDING);
+    assertThat(reserve(p, 3, "observational").getBody().status())
+        .isEqualTo(Reservation.Status.PENDING);
+    assertThat(stock(p)).isEqualTo(7);
+    assertThat(transition(id, "cancel").getBody()).contains("RESERVATION_EXPIRED");
+    assertThat(stock(p)).isEqualTo(10);
+    assertThat(eventCount(id, "EXPIRED")).isEqualTo(1);
   }
 }

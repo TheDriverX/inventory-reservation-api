@@ -44,6 +44,22 @@ public class InventoryService {
     return required(Product.class, id);
   }
 
+  public record ProductPage(List<Api.ProductView> items, int page, int size, boolean hasNext) {}
+
+  @Transactional(readOnly = true)
+  public ProductPage products(int page, int size) {
+    List<Product> rows =
+        em.createQuery("from Product order by createdAt, id", Product.class)
+            .setFirstResult(page * size)
+            .setMaxResults(size + 1)
+            .getResultList();
+    return new ProductPage(
+        rows.stream().limit(size).map(Api.ProductView::of).toList(),
+        page,
+        size,
+        rows.size() > size);
+  }
+
   @Transactional(readOnly = true)
   public Reservation reservation(UUID id) {
     return required(Reservation.class, id);
@@ -68,6 +84,7 @@ public class InventoryService {
       throw new Api.Failure(HttpStatus.NOT_FOUND, "NOT_FOUND", "Product not found");
     }
     UUID id = UUID.randomUUID();
+    Instant now = clock.instant();
     // ON CONFLICT waits for the competing transaction and leaves this transaction usable.
     int inserted =
         em.createNativeQuery(
@@ -75,8 +92,8 @@ public class InventoryService {
                     + " reservations(id,product_id,quantity,status,idempotency_key,created_at,updated_at,expires_at)"
                     + " VALUES (:id,:product,:quantity,'PENDING',:key,:now,:now,:expiry) ON"
                     + " CONFLICT (idempotency_key) DO NOTHING")
-            .setParameter("now", clock.instant())
-            .setParameter("expiry", clock.instant().plus(ttl))
+            .setParameter("now", now)
+            .setParameter("expiry", now.plus(ttl))
             .setParameter("id", id)
             .setParameter("product", product.id)
             .setParameter("quantity", request.quantity())

@@ -48,6 +48,7 @@ All paths below start with /api/v1.
 | --- | --- | --- |
 | POST | /products | 201 and Location |
 | GET | /products/{id} | 200 |
+| GET | /products?page=0&size=20 | 200, bounded page |
 | POST | /reservations | 201 first creation, 200 replay, Location on both |
 | GET | /reservations/{id} | 200 |
 | GET | /reservations/{id}/events | 200, ordered lifecycle history |
@@ -75,7 +76,7 @@ The product-first lock order avoids a reservation/product lock inversion. There 
 Install Java 21 and start Docker Desktop or a compatible Docker daemon. The example credentials are explicitly disposable. Compose reads .env automatically. A Java process uses the documented defaults or exported DB_URL, DB_USER and DB_PASSWORD environment variables.
 
 ```sh
-cp .env.example .env
+test -f .env || cp .env.example .env
 docker compose up -d --wait db
 ./mvnw spring-boot:run
 ```
@@ -123,11 +124,11 @@ The test phase supports unit tests. This project's correctness tests are HTTP in
 
 The suite covers validation, missing resources, deduction, insufficient-stock rollback, sequential replay, conflicting payloads, identical-key concurrency, cross-product uniqueness races, lifecycle replay, cancellation concurrency, confirm/cancel races and controlled rollback after a flushed stock change. The overselling test coordinates 50 workers outside database transactions, expects exactly ten 201 responses and forty INSUFFICIENT_STOCK 409 responses, then checks PostgreSQL stock and reservation counts. Worker futures and coordination waits are bounded. A 12-connection pool queues work without holding connections at the start barrier.
 
-The original ten integration tests passed on macOS arm64 with Java 21.0.7 and Docker Desktop 27.4.0. The upgraded suite and verification evidence are recorded in HANDOFF.md. The multi-stage Docker image built successfully and both Compose services became healthy. The documented curl walkthrough returned 200 for replay and 409 for the conflicting transition, finishing with stock 10. See HANDOFF.md for commands and environment. Hosted CI requires a hosted run to verify.
+Local verification on macOS arm64, Oracle Java 21.0.7 and Docker Desktop 27.4.0 passed **27 PostgreSQL integration tests**, with zero failures, errors or skips. This includes V1 upgrade coverage, direct constraints, bounded pagination, request-ID/error-log correlation and multi-batch expiry recovery. Docker and hosted CI evidence is recorded in HANDOFF.md.
 
 ## Limitations
 
-Synthetic-data demo with no authentication or production-readiness claim. Scope excludes carts, warehouses, multi-product orders, payments and distributed services. Keys persist indefinitely. Expiry, operational alerting and authorization remain future work.
+Synthetic-data demo with no authentication or production-readiness claim. Scope excludes carts, warehouses, multi-product orders, payments and distributed services. Keys persist indefinitely. Operational alerting and authorization remain future work. Metrics reset on process restart. Offset pages can shift when concurrent inserts occur. A permanently failing earliest expiry batch can delay later records and requires investigation.
 
 ## Deadline-based expiry
 
@@ -180,7 +181,7 @@ docker compose down
 ```
 
 The script creates synthetic records with a fresh key and checks health, replay, cancellation,
-conflict handling, stock restoration and history. It never deletes an existing database volume.
+conflict handling, stock restoration, history, pagination, request IDs and metrics. It never deletes an existing database volume.
 The API is unauthenticated and bound to loopback for local demonstration; do not expose it publicly
 as an operational stock service. A public source repository is distinct from a public application deployment.
 
@@ -188,3 +189,23 @@ as an operational stock service. A public source repository is distinct from a p
 
 This learning project was developed with AI assistance. Its claims are backed by reproducible tests;
 understanding and explaining the implementation remains the author's responsibility.
+
+
+## Product pages and operational visibility
+
+GET /api/v1/products defaults to page=0 and size=20. Page is bounded to 0–10000 and size to 1–100. Responses contain items, page, size and hasNext. Rows are ordered by createdAt then UUID, backed by the V3 index. Timestamps can tie, so the UUID tie-breaker is necessary. An empty page returns an empty items list. Invalid parameters return 400. Offset pagination is deterministic for unchanged data and does not provide a snapshot across requests during concurrent inserts.
+
+Every handled HTTP response carries a fresh server-generated X-Request-ID. Client-supplied IDs are replaced. Unexpected-error logs include the same ID and exception type. Application logs omit request bodies, credentials and keys. The ID lives in MDC only for the request and is removed afterward.
+
+Actuator exposes health and metrics on the local demo port. Inspect counters after exercising the API.
+
+```sh
+curl -fsS 'http://localhost:8080/api/v1/products?page=0&size=2'
+curl -fsS http://localhost:8080/actuator/metrics/inventory.reservation.requests
+curl -fsS http://localhost:8080/actuator/metrics/inventory.expiry.items
+curl -fsS http://localhost:8080/actuator/metrics/inventory.expiry.sweeps
+```
+
+inventory.reservation.requests counts completed reservation HTTP attempts by operation (reserve, confirm, cancel) and HTTP status. Retries count as separate attempts. It records the HTTP result after the transactional service returns. inventory.expiry.items counts expired, unchanged and failed items after individual service calls. inventory.expiry.sweeps counts completed batches, including empty batches. Item metrics appear after the first attempted item. Counters reset at restart and use fixed labels without identifiers. Metrics are operational observations and are independent of the durable lifecycle history. The default in-memory registry requires no external monitoring service. [Actuator metrics documentation](https://docs.spring.io/spring-boot/reference/actuator/metrics.html)
+
+scripts/smoke.py is the executable HTTP request collection. Each run uses new synthetic records and keys, preserves existing rows and verifies packaged responses. See docs/LEARNING.md for a seven-day practice plan and docs/CV_NOTES.md for factual project wording.

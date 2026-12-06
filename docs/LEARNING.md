@@ -83,9 +83,9 @@ A regular unique constraint violation aborts a PostgreSQL transaction. Catching 
 
 1. Add a maximum reservable quantity business rule. Decide its error response and add an HTTP integration test proving stock stays unchanged on rejection.
 
-2. Add a paginated product listing. Use a stable ordering and test multiple pages against PostgreSQL.
+2. Extend the product listing with an optional name prefix. Keep its ordering and page limits, and test it against PostgreSQL.
 
-3. Change the expiry batch size in a test and show that successive sweeps drain more due reservations than one batch can process.
+3. Add an expiry backlog gauge. Use a bounded query and explain how you would investigate a permanently failing earliest batch.
 
 ## Added design decisions: expiry, history and retries
 
@@ -101,3 +101,30 @@ Read ReservationExpiry.java, TimeConfiguration.java, InventoryService.expireLock
 - Testcontainers verifies PostgreSQL behaviour; the 50-worker test verifies a specific correctness scenario, not production capacity.
 
 Ask yourself: why can throwing a runtime exception after releasing stock undo the release? Why are timestamps alone insufficient to stop two workers releasing the same stock? Why is this event history not a Kafka replacement?
+
+
+## Observability and pagination
+
+RequestObservability generates X-Request-ID, puts it in MDC and clears it in finally. Errors logs that same value for unexpected exceptions. The response ID lets you find the corresponding log line without collecting the body or key. The requestIdsAndOutcomeMetricsCoverErrorsAndSuccess test checks header replacement, error correlation and counter increments. Counter assertions wait for the filter to finish with a bounded condition.
+
+Metrics count attempts, so a successful creation and its replay are two HTTP observations. Lifecycle events describe committed business changes, so the same pair produces one RESERVED event. Labels have fixed vocabularies to prevent unbounded metric cardinality.
+
+InventoryService.products orders by createdAt and id, reads size+1 rows and uses the extra row for hasNext. This avoids a separate count query. Api validates bounded page/size values before the service executes. paginationIsBoundedAndDeterministic fixes the clock so every timestamp ties and checks database UUID ordering across pages. Offset pagination can shift during concurrent inserts.
+
+MigrationIT creates the V1 schema, seeds pending and terminal reservations, then applies later migrations. It verifies stock preservation, the fixed 15-minute historical deadline backfill and empty historical event rows. New reservations use configured TTL. Historical V1 deadlines use the migration's fixed policy.
+
+## Seven-day reading and practice plan
+
+1. Run Compose and scripts/smoke.py. Read Api.java and the README endpoint table. Explain every status returned by the walkthrough.
+2. Read V1, V2 and V3 migrations with Product.java and Reservation.java. Use PostgreSQL queries to inspect synthetic rows and constraints.
+3. Read InventoryService.reserve and the idempotency race tests. Draw two concurrent transactions and explain when ON CONFLICT waits.
+4. Read transition and expireLocked. Walk through the exact-deadline case and explain why the controller raises the expired conflict after the service returns.
+5. Run rollbackAfterStockWrite, failureAfterEventInsertRollsBackEverything and boundedBatchesContinueAfterPartialFailure. Explain flush versus commit and why one failed scheduler item cannot undo successful items.
+6. Read RequestObservability, metrics checks and paginationIsBoundedAndDeterministic. Match a response ID to a log line, inspect counters and explain stable sorting.
+7. Run the complete verification command and the smoke script. Practise the ten interview answers, demonstrate stock conservation in PostgreSQL and implement one small exercise without copying the solution.
+
+Additional interview prompts
+
+- Why are counters different from transactionally stored events? Counters track attempts and can reset. Event rows describe committed transitions and roll back with stock changes.
+- Why is createdAt alone insufficient for pagination? Several rows can share the same timestamp. UUID supplies a deterministic tie-breaker.
+- What happens if one scheduler item keeps failing? Other items in its selected batch can commit. A full batch of persistent failures can delay later rows, requiring investigation.

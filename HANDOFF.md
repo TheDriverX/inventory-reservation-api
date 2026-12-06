@@ -1,61 +1,71 @@
-# Project handoff — 6 December 2026
+# Handoff — 6 December 2026
 
-## Implemented and verified locally
+## Completed
 
-Java 21 / Spring Boot 4.2 / PostgreSQL 17 reservation API. Product row locks,
-globally unique idempotency keys, conflict-safe inserts, validation, Flyway and
-Hibernate validation. Deadline-based expiry, bounded scheduler, transactional event
-history, explicit retryable contention responses, Docker and GitHub Actions.
+Audited the authoritative project directory at baseline eff3bcc with a clean working tree.
+Existing expiry commits its stock release before the controller reports 409.
+Confirmed product-before-reservation locks, conflict-safe idempotency, transactional events
+and Failsafe integration-test execution. Added bounded product pagination with a V3 index,
+server-generated request IDs, correlated safe error logs and bounded Micrometer counters.
+Creation now uses one Clock reading for its creation/deadline pair.
 
-The suite now contains 20 real-PostgreSQL HTTP integration tests, including:
-- 50 distinct one-unit requests against stock 10: exactly 10 created and 40 insufficient-stock conflicts.
-- Same-key races with identical, different-quantity and different-product requests.
-- Confirm/cancel and confirm/cancel/expiry races.
-- Repeated and concurrent expiry releases exactly once.
-- Deterministic before/at-deadline behaviour using an injected Clock.
-- Rollback after stock write, after event insertion and failed expiry recovery.
-- Real product-row lock timeout: 503 plus Retry-After, no key/stock mutation, successful same-key retry.
+Added V1-to-current migration coverage, database constraint checks, deterministic pagination,
+observational overdue reads/retries, overlapping expiry sweeps, partial batch recovery,
+request-ID/log correlation and metrics checks. Kept the fifty-request overselling and
+conflicting-key race tests. Expanded repeatable packaged smoke checks.
 
-`./mvnw -B verify` passed 20 tests, zero failures/errors/skips on macOS arm64,
-Java 21.0.7 and Docker Desktop. Maven Failsafe executes InventoryIT; `mvn test`
-alone does not execute these correctness tests.
+Corrected stale expiry documentation, added a seven-day study plan and docs/CV_NOTES.md.
+Preserved Maven wrapper licensing and Windows wrapper bytes. Pattern scanning found no
+credential patterns in project files. Disposable example database credentials are intentional.
+AI-assisted development attribution remains in README.md.
 
-## Verification commands
+## Actual local verification
+
+Environment is macOS arm64, Oracle Java 21.0.7, Docker Desktop engine 27.4.0,
+Maven 3.9.12 through the checked-in wrapper. All commands run from the real project directory.
+
+- git status --short and git log -5 --oneline verified the clean baseline.
+- ./mvnw -B verify passed the existing 20 tests before changes.
+- ./mvnw -B verify passed the final 27 tests, zero failures/errors/skips.
+- docker compose config --quiet passed.
+- docker compose up --build -d --wait passed from the real directory; app and PostgreSQL became healthy.
+- python3 scripts/smoke.py passed twice with fresh synthetic records, including pagination, request IDs and metrics.
+- git diff --check passed. Maven wrapper files were unchanged.
+- gh api user --jq .login returned TheDriverX. The requested destination did not exist at audit time.
+
+Maven reports are under target/failsafe-reports. Concurrency tests assert persisted stock,
+reservation counts and history in PostgreSQL. Their results establish scenario correctness.
+They do not establish production throughput or latency.
+
+## Trade-offs and limitations
+
+Unauthenticated synthetic local demo, with loopback-published ports. No production readiness
+or real-customer claims. Product row locks serialize hot-product traffic. Offset pages can shift
+under concurrent inserts. Keys persist indefinitely. Counters reset on restart. History has no
+invented events for V1 records. Legacy deadlines use the V2 fixed 15-minute backfill.
+A full earliest batch of persistently failing expiry items can delay later work.
+Expiry selection may overlap between workers, while stock release stays exactly once.
+Operational alerting and authorization remain future work. Redis was unnecessary for this scope.
+
+## Exact local commands
 
 ```sh
 ./mvnw -B verify
+docker compose config --quiet
 docker compose up --build -d --wait
 python3 scripts/smoke.py
 docker compose down
 ```
 
-Use the current GitHub Actions result for hosted CI status; a workflow file alone
-is not evidence of a passing hosted run. CI additionally builds Compose and runs
-the HTTP smoke script.
+Cleanup preserves the project database volume. The smoke script adds synthetic rows and
+does not delete existing data.
 
-## Important semantics
+## Priority next steps
 
-Reserve deducts available stock. Confirmation does not deduct it again.
-Cancel/expiry restore pending units once. At the exact deadline expiry wins.
-Service commits expiry before the controller reports 409 RESERVATION_EXPIRED.
-GET/retry observes persisted status and does not itself sweep overdue records.
-Failed creations do not retain keys. Successful keys do not expire or become reusable.
-V2 preserves V1 and backfills deadlines for old records without inventing history.
-Event history is transactional application history, not an immutable compliance log.
+1. Read docs/LEARNING.md and practise the seven-day plan.
+2. Demonstrate idempotency, expiry and rollback before using docs/CV_NOTES.md.
+3. Complete one small learning exercise while retaining all concurrency assertions.
 
-## Read first
+## Publication evidence
 
-1. README.md: contract, architecture and limitations.
-2. InventoryService.java: locks, transactions, replay and expiry.
-3. Api.java: validation and post-commit expired response.
-4. ReservationExpiry.java: bounded per-item transactions and retries.
-5. InventoryIT.java: behaviour and race assertions.
-6. docs/LEARNING.md: explanations and exercises.
-
-## Boundaries
-
-No Redis, Kafka, authentication, frontend or external deployment. Compose exposes
-only loopback ports. Synthetic data and disposable example credentials only.
-No production throughput, latency, uptime or real-customer claims.
-AI-assisted implementation; the owner must understand the decisions before
-presenting the project in interviews.
+Local project containers are stopped after verification. The synthetic database volume is retained. Hosted verification is pending publication.

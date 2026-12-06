@@ -58,6 +58,13 @@ public class Api {
     return ProductView.of(service.product(id));
   }
 
+  @GetMapping("/products")
+  InventoryService.ProductPage products(
+      @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int page,
+      @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+    return service.products(page, size);
+  }
+
   @PostMapping("/reservations")
   ResponseEntity<ReservationView> reserve(
       @RequestHeader(value = "Idempotency-Key", required = false) String key,
@@ -144,7 +151,10 @@ class Errors extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(Exception.class)
   ResponseEntity<Object> unexpected(Exception ex) {
-    log.error("Unhandled server error ({})", ex.getClass().getSimpleName());
+    log.error(
+        "Unhandled server error requestId={} type={}",
+        org.slf4j.MDC.get("requestId"),
+        ex.getClass().getSimpleName());
     return ResponseEntity.internalServerError()
         .body(new ErrorBody(500, "INTERNAL_ERROR", "Unexpected server error"));
   }
