@@ -4,6 +4,19 @@
 
 A synthetic portfolio project for practising entry-level Java backend interviews. Each reservation holds one product and a positive integer quantity. Products, reservations and stock changes live in one Spring application and one PostgreSQL database.
 
+## What this demonstrates
+
+- Stock safety through PostgreSQL product-row locks.
+- Durable retries through a unique idempotency key.
+- Conflicting-key rejection by comparing product and quantity.
+- Exactly-once stock release for cancellation and expiry.
+- Atomic rollback of stock, reservation and history writes.
+- Deadline-aware lifecycle decisions under concurrent requests.
+
+[CODE_MAP.md](CODE_MAP.md) maps these six rules to methods, migrations and exact tests.
+[Mutation evidence](docs/TESTS_PROVE_RULES.md) records deliberately broken implementations and the failures that detected them.
+[Learning guide](docs/LEARNING.md) includes explanations and a seven-day practice plan.
+
 ## Stack
 
 Java 21, Spring Boot 4.2.0, Maven 3.9.12 through Wrapper 3.3.4, Spring MVC, JPA/Hibernate, Bean Validation, PostgreSQL 17, Flyway, JUnit and Testcontainers. The Spring Boot parent manages dependency versions.
@@ -63,7 +76,7 @@ Errors contain status, code and message. Invalid input or absent/invalid key ret
 
 ## Concurrency and idempotency
 
-InventoryService methods execute inside Spring transactions at PostgreSQL's default READ COMMITTED isolation. Every stock mutation locks its product row first. Lifecycle operations then lock and refresh the reservation, observing the latest committed status after waiting. This serializes changes for one product and permits independent products to progress concurrently. It trades throughput on popular products for a short, explainable critical section.
+InventoryService methods execute inside Spring transactions at PostgreSQL's default READ COMMITTED isolation. Every stock mutation locks its product row first. Lifecycle operations then lock and refresh the reservation, observing the latest committed status after waiting. This serializes changes for one product and permits independent products to progress concurrently. It trades throughput on popular products for a short, explainable critical section. A conditional atomic stock update could instead check and decrement in one statement and use the affected-row count to detect insufficient stock. This implementation uses row locking so reservation transitions, stock release and expiry share one readable product-first locking pattern.
 
 Creation claims the globally unique key using INSERT ... ON CONFLICT DO NOTHING. PostgreSQL waits for an uncommitted competing claim. A successful insert and stock deduction commit together. Insufficient stock or an exception rolls back both.
 
@@ -115,6 +128,29 @@ curl -fsS "$BASE/products/$PID"
 
 The retry returns 200. Both cancellations return 200. Confirmation after cancellation returns 409. Stock finishes at 10. To demonstrate confirmation, create another reservation with demo-002 and confirm its ID.
 
+## Copy-paste correctness walkthrough
+
+Run the preceding curl walkthrough first so BASE, PID, RID and KEY are set. These commands illustrate sequential API contracts. Concurrent guarantees are exercised by InventoryIT.overselling, concurrentSameKey, concurrentKeyWithDifferentProducts, concurrentKeyWithDifferentQuantities and expiryConfirmCancelRace, linked through CODE_MAP.md.
+
+```sh
+# Same key and payload returns the original, now-cancelled reservation with 200.
+curl -i "$BASE/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" -d "{\"productId\":\"$PID\",\"quantity\":2}"
+
+# Same key with a different quantity returns 409 KEY_REUSED.
+curl -i "$BASE/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" -d "{\"productId\":\"$PID\",\"quantity\":1}"
+
+# A fresh request larger than available stock returns 409 INSUFFICIENT_STOCK.
+FAIL_KEY=$(python3 -c "import uuid; print(uuid.uuid4())")
+curl -i "$BASE/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $FAIL_KEY" -d "{\"productId\":\"$PID\",\"quantity\":11}"
+curl -fsS "$BASE/products/$PID"
+
+# History contains one RESERVED and one CANCELLED event despite replays.
+curl -fsS "$BASE/reservations/$RID/events"
+```
+
+Stock stays at 10. Run the executable packaged examples with python3 scripts/smoke.py.
+Rollback and exact-deadline behaviour use test-only failures and an injected test clock. Their reproducible commands are in docs/TESTS_PROVE_RULES.md and CODE_MAP.md.
+
 ## Verification
 
 ```sh
@@ -122,11 +158,11 @@ The retry returns 200. Both cancellations return 200. Confirmation after cancell
 ./mvnw -B verify
 ```
 
-The test phase supports unit tests. This project's correctness tests are HTTP integration tests named InventoryIT, executed by Failsafe during verify. Docker is required. There is no H2 dependency or Docker-disabled test bypass. GitHub Actions runs the same verify command, builds and starts Compose, and runs the synthetic HTTP smoke script.
+Surefire currently has zero unit-test methods. Failsafe runs 26 HTTP integration test methods in InventoryIT and one migration test method in MigrationIT during verify. One method may exercise several requests, scenarios and assertions. Those are not counted as separate tests. Docker is required. There is no H2 dependency or Docker-disabled test bypass. GitHub Actions runs the same verify command, builds and starts Compose, and runs the synthetic HTTP smoke script.
 
 The suite covers validation, missing resources, deduction, insufficient-stock rollback, sequential replay, conflicting payloads, identical-key concurrency, cross-product uniqueness races, lifecycle replay, cancellation concurrency, confirm/cancel races and controlled rollback after a flushed stock change. The overselling test coordinates 50 workers outside database transactions, expects exactly ten 201 responses and forty INSUFFICIENT_STOCK 409 responses, then checks PostgreSQL stock and reservation counts. Worker futures and coordination waits are bounded. A 12-connection pool queues work without holding connections at the start barrier.
 
-Local verification on macOS arm64, Oracle Java 21.0.7 and Docker Desktop 27.4.0 passed **27 PostgreSQL integration tests**, with zero failures, errors or skips. This includes V1 upgrade coverage, direct constraints, bounded pagination, request-ID/error-log correlation and multi-batch expiry recovery. Docker startup and the smoke check passed locally twice. Hosted GitHub Actions also passed all 27 tests, the image build/start and smoke verification. [Passing hosted run](https://github.com/TheDriverX/inventory-reservation-api/actions/runs/47643123915). Full commands are recorded in HANDOFF.md.
+Local verification on macOS arm64, Oracle Java 21.0.7 and Docker Desktop 27.4.0 passed **27 PostgreSQL integration test methods**, with zero failures, errors or skips. This includes V1 upgrade coverage, direct constraints, bounded pagination, request-ID/error-log correlation and multi-batch expiry recovery. The independent review reran local verification. Hosted GitHub Actions passed 27 test methods at commit 4994a37903dc22faeccf1722c67d29b148b4b4f4, including the image build/start and smoke verification. Local review changes await approval to push and have no hosted run yet. [Passing hosted run](https://github.com/TheDriverX/inventory-reservation-api/actions/runs/47643444791). Full commands are recorded in HANDOFF.md.
 
 ## Limitations
 
@@ -192,7 +228,6 @@ as an operational stock service. A public source repository is distinct from a p
 This learning project was developed with AI assistance. Its claims are backed by reproducible tests;
 understanding and explaining the implementation remains the author's responsibility.
 
-
 ## Product pages and operational visibility
 
 GET /api/v1/products defaults to page=0 and size=20. Page is bounded to 0–10000 and size to 1–100. Responses contain items, page, size and hasNext. Rows are ordered by createdAt then UUID, backed by the V3 index. Timestamps can tie, so the UUID tie-breaker is necessary. An empty page returns an empty items list. Invalid parameters return 400. Offset pagination is deterministic for unchanged data and does not provide a snapshot across requests during concurrent inserts.
@@ -211,3 +246,11 @@ curl -fsS http://localhost:8080/actuator/metrics/inventory.expiry.sweeps
 inventory.reservation.requests counts completed reservation HTTP attempts by operation (reserve, confirm, cancel) and HTTP status. Retries count as separate attempts. It records the HTTP result after the transactional service returns. inventory.expiry.items counts expired, unchanged and failed items after individual service calls. inventory.expiry.sweeps counts completed batches, including empty batches. Item metrics appear after the first attempted item. Counters reset at restart and use fixed labels without identifiers. Metrics are operational observations and are independent of the durable lifecycle history. The default in-memory registry requires no external monitoring service. [Actuator metrics documentation](https://docs.spring.io/spring-boot/reference/actuator/metrics.html)
 
 scripts/smoke.py is the executable HTTP request collection. Each run uses new synthetic records and keys, preserves existing rows and verifies packaged responses. See docs/LEARNING.md for a seven-day practice plan and docs/CV_NOTES.md for factual project wording.
+
+## Review status and maintenance
+
+The branch CI badge reflects published main. Local review commits remain unpublished until owner approval. See HANDOFF.md for the distinction between hosted baseline and final local evidence.
+
+TestRestTemplate and its configuration annotation are deprecated for removal since Boot 4.2. A RestTestClient migration would touch the shared HTTP helpers and response assertions across the integration suite. It remains a minor maintenance task to preserve the independently verified coverage in this focused review.
+
+No project license has been selected. Owner approval is required before adding one. Maven wrapper license notices remain intact.

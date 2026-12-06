@@ -5,7 +5,7 @@
 Inventory Reservation API — Java 21, Spring Boot, PostgreSQL, Flyway, Docker, GitHub Actions
 
 - Implemented transactional stock reservations with PostgreSQL row locks, database-backed idempotency, deadline-based expiry and transactional lifecycle history.
-- Verified stock conservation, concurrent requests, rollback and migration upgrades with 27 PostgreSQL/Testcontainers integration tests, plus a packaged HTTP smoke check.
+- Verified stock conservation, concurrent requests, rollback and migration upgrades with 27 PostgreSQL/Testcontainers integration test methods, plus a packaged HTTP smoke check.
 
 ## LinkedIn project description
 
